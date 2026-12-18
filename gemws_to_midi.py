@@ -14,6 +14,11 @@ description and the evidence behind it)
 Each .ALL file is a raw dump of the keyboard RAM (60415 bytes).  File offset
 ``F`` corresponds to RAM address ``F + 0x1301``.
 
+Sounds: 128 records of 32 bytes at file offset 0x0C, each holding a 7-char
+name followed by the sound's settings.  In WS2 files the settings include a
+timbre byte (at offset name + 0x0f): a 6-bit number indexing a fixed list 
+of 64 factory timbres (TIMBRE_LIST below).
+
 A .SEQ file holds only the sequencer part of the dump (the .ALL file from
 offset 0x4400 on, 43007 bytes); its sound names come from a .VCE file
 (6-byte header, then 32-byte sound records) in the same folder, if present.
@@ -147,6 +152,48 @@ MAX_SOUND_DIFF = 8
 DEFAULT_PROGRAMS = {1: 33, 2: 0, 3: 48, 4: 0, 5: 0, 6: 0, 7: 48}
 DEFAULT_VOLUME = 100
 
+# Timbre of a voice: each WS sound record holds a timbre number (6 bits,
+# 0-63) at name+0x0f, an index into this fixed list of 64 factory timbres.
+# Unlike the sound name it survives any renaming of the sound (and it is
+# present in every voice)
+TIMBRE_LIST = [
+    'ACCORD', 'BANJO', 'BASS.ac', 'BASS.el', 'BASS.fl', 'BASS.pk',
+    'BASS.sl', 'BELLS', 'BRASSff', 'BRASSpp', 'CLA_BRS', 'CLA_ORG',
+    'CLA_PUL', 'CLARIN', 'CLAVI', 'CLUSTER', 'CHOIR', 'FLUGELH', 'FLUTE',
+    'FMPNOff', 'FMPNOmf', 'FMPNOpp', 'GRANDff', 'GRANDmf', 'GRANDpp',
+    'GTR.ac', 'GTR.fk', 'GTR.jz', 'GTR.ld', 'GTR.pk', 'HAR_ACC',
+    'HAR_SIN', 'HARMO', 'HORNS', 'HARP', 'HARPSI', 'MARIMBA', 'MUT_HOR',
+    'MUTED', 'OBOE', 'ORG. 1', 'ORG. 2', 'ORG. 3', 'ORG. 4', 'ORG. 5',
+    'PIANOff', 'PLECTRA', 'PUL_ORG', 'PULSE', 'RHODXff', 'RHODXpp',
+    'SAW_PUL', 'SAWTH', 'SAX.sp', 'SAX.tn', 'SIN_HOR', 'SIN_PUL',
+    'SIN_MUT', 'SINUS', 'STRINGS', 'TROMB.', 'TRUMPET', 'VIBES', 'VIOLIN',
+]
+
+# Timbre -> General MIDI program (0-based, like GM_BY_NAME above).  The
+# keyboard's timbres follow the GM families; the suffixes pick variants:
+# ff/mf/pp = fortissimo/mezzo/fortepiano dynamics, .ac/.fk/.jz/.ld/.pk =
+# guitar picking styles, .sp/.tn = soprano/tenor sax, ORG. N / FMPNO* /
+# *PUL* / *SAW* / *SIN* = organ / FM / pulse / saw / sine variants.
+GM_BY_TIMBRE = [
+    21, 105,      # ACCORD, BANJO
+    33, 33, 35, 34, 36,   # BASS.el/ac/pk/fl/sl: e & acoustic bass, flanged, pick, slap
+    9, 61, 61,    # BELLS, BRASSff, BRASSpp
+    7, 16, 80, 71, 7, 99, # CLA_BRS, CLA_ORG, CLA_PUL, CLARIN, CLAVI, CLUSTER
+    52, 42, 73,    # CHOIR, FLUGELH, FLUTE
+    88, 88, 88,    # FMPNOff/mf/pp
+    0, 0, 0,       # GRANDff/mf/pp
+    24, 28, 26, 29, 34,   # GTR.ac/fk/jz/ld/pk
+    21, 22, 22,    # HAR_ACC, HAR_SIN, HARMO
+    60, 46, 6,      # HORNS, HARP, HARPSI
+    12, 60, 59, 68,         # MARIMBA, MUT_HOR, MUTED, OBOE
+    16, 17, 18, 17, 18,     # ORG. 1-5
+    0, 25, 80, 80,           # PIANOff, PLECTRA, PUL_ORG, PULSE
+    4, 4,                    # RHODXff, RHODXpp
+    81, 81, 65, 66,           # SAW_PUL, SAWTH, SAX.sp, SAX.tn
+    60, 80, 59, 80,           # SIN_HOR, SIN_PUL, SIN_MUT, SINUS
+    48, 57, 56, 11, 40,       # STRINGS, TROMB., TRUMPET, VIBES, VIOLIN
+]
+
 # Drum kit map, file offset 0x120C: 88 entries of 4 bytes, one per key
 # (MIDI notes 21..108).  Byte 1 is the drum sample the key plays.  The
 # factory kit plays sample n-36 on key n (36..106); many files use their
@@ -180,6 +227,8 @@ TRACK_NAMES = ['Drums', 'Bass', 'Track 3', 'Track 4', 'Track 5', 'Track 6',
 class Dump:
     def __init__(self, data):
         self.d = data
+        self.timbre_list = None   # cached sound_timbres() list
+        self.kinds = None         # resolved name per voice, set by Source
 
     def rd(self, addr, n=4):
         f = addr - RAM_OFFSET
@@ -206,6 +255,14 @@ class Dump:
             raw = self.d[SOUND_NAMES + 32 * k:SOUND_NAMES + 32 * k + 8]
             out.append(raw.decode('latin-1').replace('\xa0', ' ').strip())
         return out
+
+    def sound_timbres(self):
+        """Timbre number of each voice: byte +0x0f of its record, masked
+        to its 6 bits. The GM table then maps it like a timbre would."""
+        if self.timbre_list is None:
+            self.timbre_list = [self.d[SOUND_NAMES + 32 * k + 0x0f] & 0x3F
+                                for k in range(128)]
+        return self.timbre_list
 
     def song_slots(self):
         """Yield (slot, name, tempo, mask, start_addr) for used slots."""
@@ -342,6 +399,28 @@ def gm_program(name):
     return 0
 
 
+def voice_program(voice, dump):
+    """General MIDI program of a sound slot: the fixed name-based mapping
+    first, and the voice's timbre field as fallback (renamed or otherwise
+    unrecognised sounds)."""
+    name = dump.kinds[voice] if voice < len(dump.kinds) else ''
+    if known_sound(name):
+        return gm_program(name)
+    if dump.timbre_list is not None:
+        return GM_BY_TIMBRE[dump.timbre_list[voice]]
+    return 0
+
+
+def is_drum_voice(voice, dump):
+    """True when a sound slot plays the drum kit: the DRUMS voice always
+    does (the factory DRUMS slot); any other voice whose timbre or name
+    says drums."""
+    if voice == 31:
+        return True
+    name = dump.kinds[voice] if voice < len(dump.kinds) else ''
+    return 'DRUM' in name.upper()
+
+
 def known_sound(name):
     key = name.upper().strip()
     return bool(key) and (key in GM_BY_NAME or any(kw in key for kw, _ in GM_KEYWORDS))
@@ -362,16 +441,14 @@ def resolve_sounds(names, params):
     return out
 
 
-def is_drum_sound(name):
-    return 'DRUM' in name.upper()
-
-
 class Song:
     """Collects the converted events of one or more song slots."""
 
-    def __init__(self, sounds, kinds, tempo_scale, drum_map):
+    def __init__(self, sounds, kinds, timbres, tempo_scale, drum_map, dump):
         self.sounds = sounds   # names as stored, for the MIDI text
         self.kinds = kinds     # names used to pick the GM instrument
+        self.timbres = timbres  # timbre number per voice, or None
+        self.dump = dump
         self.tempo_scale = tempo_scale
         self.drum_map = drum_map
         self.conductor = []
@@ -456,7 +533,7 @@ class Song:
 
     def write(self, path):
         for trk, prog in self.first_prog.items():
-            if prog < len(self.kinds) and is_drum_sound(self.kinds[prog]):
+            if prog < len(self.kinds) and is_drum_voice(prog, self.dump):
                 self.drum.add(trk)
             elif trk == 0:
                 self.drum.discard(0)
@@ -470,11 +547,10 @@ class Song:
                 if isinstance(msg, tuple):          # keyboard program change
                     prog = msg[1]
                     name = self.sounds[prog] if prog < len(self.sounds) else ''
-                    kind = self.kinds[prog] if prog < len(self.kinds) else ''
-                    if is_drum_sound(kind):
+                    if is_drum_voice(prog, self.dump):
                         # A drum kit on a melodic channel has no GM program.
                         continue
-                    ev.append((t, order, bytes([0xC0 | ch, gm_program(kind)])))
+                    ev.append((t, order, bytes([0xC0 | ch, voice_program(prog, self.dump)])))
                     if name:
                         ev.append((t, order, meta(0x04, name.encode('latin-1', 'replace'))))
                 else:
@@ -540,7 +616,7 @@ def sibling(folder, ext):
     return None
 
 
-def setup_sounds(setups, base, index, sounds):
+def setup_sounds(setups, base, index, sounds, dump):
     """Sounds of setup number index, for tracks 1-4: {track: sound}.
 
     The drum part and drum sounds on other parts are left out, as are
@@ -552,7 +628,7 @@ def setup_sounds(setups, base, index, sounds):
     for trk in range(1, 5):
         sound = setups[o + PART_SIZE * trk + 1]
         name = sounds[sound] if sound < len(sounds) else ''
-        if name and not is_drum_sound(name):
+        if name and not is_drum_voice(sound, dump):
             out[trk] = sound
     return out
 
@@ -586,17 +662,22 @@ class Source:
             kit = self.dump.drum_notes()
             self.setups, self.setup_base = data, SETUP_ALL
         self.drum_map = {} if drum_map is None else {**kit, **drum_map}
+        self.timbres = None
         if voices is None:
             self.sounds = self.kinds = [''] * 128
         else:
+            self.timbres = voices.sound_timbres()
             self.sounds = voices.sound_names()
             self.kinds = resolve_sounds(self.sounds, voices.sound_params())
+            voices.kinds = self.kinds
 
     def setup(self, index):
-        return setup_sounds(self.setups, self.setup_base, index, self.kinds)
+        return setup_sounds(self.setups, self.setup_base, index, self.kinds,
+                            self.dump)
 
     def song(self, tempo_scale):
-        return Song(self.sounds, self.kinds, tempo_scale, self.drum_map)
+        return Song(self.sounds, self.kinds, self.timbres, tempo_scale,
+                    self.drum_map, self.dump)
 
 
 def convert(path, outdir, split, tempo_scale, drum_map, verbose):
